@@ -1,0 +1,34 @@
+# Studio (REWORDYAI) : https://studio.nordaops.com, derriere la porte Cloudflare Access.
+# Modele : installer.sh remplace __PORTE__ par le secret du serveur (/opt/machine-contenu/.porte_studio)
+# et pose le resultat dans /opt/caddy-autres/studio.caddy (chmod 600). Le secret n'est jamais dans le depot.
+studio.nordaops.com {
+	# Certificat « Origin » de Cloudflare (15 ans) : le site passe toujours par Cloudflare (nuage orange).
+	tls /etc/caddy/autres/studio.pem /etc/caddy/autres/studio.key
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	route {
+		# Verrou : seule une visite passee par la porte Cloudflare porte ce secret (ajoute par Cloudflare).
+		# Sans lui (ex. quelqu'un qui tape l'adresse IP du serveur) : refus.
+		@sansPorte not header X-Porte-Studio "__PORTE__"
+		respond @sansPorte "Accès refusé" 403
+
+		redir / /appli/ 302
+		header /appli/* Cache-Control "no-cache"
+		root * /srv/studio
+		file_server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

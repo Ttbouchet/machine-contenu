@@ -1,0 +1,8 @@
+[Unit]
+Description=Machine contenu : passage du matin (images du jour)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/machine-contenu/serveur/lancer.sh matin

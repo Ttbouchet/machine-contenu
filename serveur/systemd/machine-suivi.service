@@ -1,0 +1,8 @@
+[Unit]
+Description=Machine contenu : passage de suivi (decisions Studio, videos, livraison, chiffres)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/machine-contenu/serveur/lancer.sh suivi

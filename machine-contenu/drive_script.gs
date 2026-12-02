@@ -1,21 +1,20 @@
 // Script a coller dans https://script.google.com (voir docs/GUIDE_installation_machine.md).
 // C'est le pont entre trois choses et votre Google Drive :
-//   - la MACHINE (GitHub) : mot de passe SECRET ; lit les reglages et les decisions, ecrit l'etat, depose photos et videos ;
+//   - la MACHINE (serveur Hetzner) : mot de passe SECRET ; lit les reglages et les decisions, ecrit l'etat, depose photos et videos ;
 //   - l'APPLI Studio (iPhone / Mac) : connexion Google, seuls les e-mails de EMAILS_AUTORISES passent ;
 //   - l'e-mail du matin « images pretes ».
 // A remplir : SECRET, CLIENT_ID_GOOGLE, EMAILS_AUTORISES.
 // Dans Parametres du projet > Proprietes du script (jamais dans le code ni dans une conversation) :
 //   TIKTOK_APP_ID, TIKTOK_SECRET, TIKTOK_URL_AUTORISATION  (appli developpeur TikTok, lecture seule)
-//   GITHUB_JETON                                            (relance la machine a heure fixe, voir installer_declencheurs)
+//   (GITHUB_JETON n'est plus utilise depuis le passage de la machine sur le serveur : a supprimer des proprietes)
 
 const SECRET = 'COLLEZ_ICI_LE_MOT_DE_PASSE';
 const CLIENT_ID_GOOGLE = 'COLLEZ_ICI_L_IDENTIFIANT_CLIENT.apps.googleusercontent.com';
 const EMAILS_AUTORISES = ['email.de.medhi@gmail.com', 'email.de.l.associe@gmail.com'];
 const DOSSIER_MACHINE = '1VJF-xiHGXMUeqve2RJUYQKefrWTsG353'; // MACHINE CONTENU (ne pas toucher)
 const DOSSIER_VIDEOS = '1Hpp7AjMRv8KqWqu79wbbfFLNqP02bRBT';  // VIDEO CLAUDE MONTE
-const TIKTOK_REDIRECTION = 'https://ttbouchet.github.io/machine-contenu/appli/tiktok/';
+const TIKTOK_REDIRECTION = 'https://studio.nordaops.com/appli/tiktok/';
 const TIKTOK_API = 'https://business-api.tiktok.com/open_api/v1.3/tt_user/oauth2/';
-const DEPOT_GITHUB = 'Ttbouchet/machine-contenu';
 
 function doPost(e) {
   try {
@@ -282,29 +281,33 @@ function tiktok_jeton() {
   return { access_token: p.getProperty('TIKTOK_ACCES'), open_id: p.getProperty('TIKTOK_OPEN_ID') };
 }
 
-// ------------------------------------------------------------------ relance de la machine a heure fixe
-// Le planning de GitHub est peu fiable (3 passages sur 56 le 22/11). Ce script relance donc la machine lui-meme :
-// chaque heure, a 3 h 47 (images du jour) et vers 8 h (depart automatique). Executer UNE fois installer_declencheurs.
-function lancerMachine(commande) {
-  const jeton = proprietes().getProperty('GITHUB_JETON');
-  if (!jeton) throw new Error('GITHUB_JETON manquant dans les propriétés du script');
-  const r = UrlFetchApp.fetch('https://api.github.com/repos/' + DEPOT_GITHUB + '/actions/workflows/machine.yml/dispatches', {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + jeton, Accept: 'application/vnd.github+json' },
-    payload: JSON.stringify({ ref: 'main', inputs: { commande: commande } }) });
-  if (r.getResponseCode() !== 204) throw new Error('GitHub a refusé (' + r.getResponseCode() + ') : ' + r.getContentText().slice(0, 200));
+// ------------------------------------------------------------------ surveillance de la machine
+// La machine tourne sur le serveur Hetzner (minuteurs : 3 h 47 Dubai + chaque heure a :17) ; ce script ne la relance plus.
+// Il previent par e-mail si aucun passage depuis 2 h (une seule alerte par panne, puis « elle repart »).
+// Executer UNE fois basculer_serveur : retire l'ancienne relance GitHub et installe la surveillance.
+function surveiller_machine() {
+  const p = proprietes();
+  let quand = null;
+  try { quand = (JSON.parse(etat_lire().contenu).derniere_execution || {}).quand || null; } catch (e) { /* etat illisible */ }
+  const age = quand ? (Date.now() - new Date(quand).getTime()) / 3600000 : 99;
+  const alerte = p.getProperty('ALERTE_MACHINE');
+  if (age > 2 && !alerte) {
+    MailApp.sendEmail({ to: EMAILS_AUTORISES.join(','), subject: 'Studio : la machine ne tourne plus',
+      body: 'Aucun passage de la machine depuis ' + (quand ? Math.round(age) + ' h (dernier : ' + quand + ')' : 'longtemps') +
+            '.\nLe serveur Hetzner est peut-etre arrete : demandez a Claude de verifier.' });
+    p.setProperty('ALERTE_MACHINE', quand || 'inconnu');
+  } else if (age <= 2 && alerte) {
+    MailApp.sendEmail({ to: EMAILS_AUTORISES.join(','), subject: 'Studio : la machine tourne de nouveau',
+      body: 'Dernier passage : ' + quand + '.' });
+    p.deleteProperty('ALERTE_MACHINE');
+  }
 }
 
-function relancer_matin() { lancerMachine('matin'); }
-function relancer_suivi() { lancerMachine('suivi'); }
-
-function installer_declencheurs() {
+function basculer_serveur() {
   ScriptApp.getProjectTriggers().forEach(t => {
-    if (['relancer_matin', 'relancer_suivi'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
+    if (['relancer_matin', 'relancer_suivi', 'surveiller_machine'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('relancer_matin').timeBased().everyDays(1).atHour(3).nearMinute(50).inTimezone('Asia/Dubai').create();
-  ScriptApp.newTrigger('relancer_suivi').timeBased().everyDays(1).atHour(8).nearMinute(15).inTimezone('Asia/Dubai').create();
-  ScriptApp.newTrigger('relancer_suivi').timeBased().everyHours(1).create();
-  lancerMachine('diagnostic');  // test immediat : un passage « diagnostic » doit apparaitre dans GitHub > Actions
-  return 'ok';
+  proprietes().deleteProperty('GITHUB_JETON');
+  ScriptApp.newTrigger('surveiller_machine').timeBased().everyHours(1).create();
+  return 'ok : relance GitHub retiree, surveillance installee';
 }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Machine contenu : 3 h 47 heure de Dubai
+
+[Timer]
+OnCalendar=*-*-* 03:47:00 Asia/Dubai
+Persistent=true
+
+[Install]
+WantedBy=timers.target
