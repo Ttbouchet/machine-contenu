@@ -7,11 +7,13 @@
 - Studio calcule les classements (quel hook, quelle reaction, quel modele... marche le mieux)."""
 import datetime as dt
 import difflib
+import os
 import re
 import unicodedata
 
 from . import drive, tiktok
-from .base import DUBAI, horodatage, log
+from .base import DUBAI, dossier_travail, horodatage, log
+from .kie import telecharger
 
 VIDE = {"fiches": {}, "videos": {}, "tiktok": {}}
 INGREDIENTS = ("projet", "personnage", "hook", "texte", "ton", "decor", "tenue", "coiffure", "cadrage", "reaction", "demo",
@@ -56,20 +58,48 @@ def _quand(v):
         return None
 
 
+def lire_miniature(kie, iid, url):
+    """Texte du hook ecrit sur la miniature. KIE refuse les adresses TikTok (« .image ») : on telecharge la
+    miniature et on l'envoie nous-memes."""
+    chemin = os.path.join(dossier_travail("miniatures"), f"{iid}.jpg")
+    telecharger(url, chemin)
+    return (kie.vision(LIRE_TEXTE, [kie.envoyer(chemin)]) or {}).get("texte", "")
+
+
+def duree_proche(fiche_duree, video_duree):
+    """L'API donne la duree exacte ; Apify l'arrondit a la seconde (13,83 s -> 13)."""
+    if not fiche_duree or not video_duree:
+        return False
+    f, v = float(fiche_duree), float(video_duree)
+    if abs(f - v) <= 0.35:
+        return True
+    return v == int(v) and -0.5 <= f - v < 1.0
+
+
+def proche_avant(candidats, delais):
+    """Parmi les fiches de meme duree, celle livree juste avant la publication (< 2 jours, sans ex aequo)."""
+    meme = sorted((delais.get(c[3], 99), c[3]) for c in candidats if c[2])
+    if meme and meme[0][0] <= 2 and (len(meme) == 1 or meme[1][0] - meme[0][0] >= 0.5):
+        return meme[0][1]
+    return None
+
+
 def relier(res, kie, hooks_projets):
     """Relie chaque publication TikTok a une fiche. Ne touche jamais une liaison faite a la main."""
     prises = {v.get("fiche"): iid for iid, v in res["videos"].items() if v.get("fiche") and v.get("liaison") == "manuel"}
     for iid, v in sorted(res["videos"].items(), key=lambda x: str(x[1].get("create_time"))):
         if v.get("liaison") == "manuel":
             continue
-        if "texte_lu" not in v and v.get("thumbnail_url"):
+        if not v.get("texte_lu") and v.get("thumbnail_url") and v.get("lecture_ratee", 0) < 3:
             try:
-                v["texte_lu"] = (kie.vision(LIRE_TEXTE, [v["thumbnail_url"]]) or {}).get("texte", "")
+                v["texte_lu"] = lire_miniature(kie, iid, v["thumbnail_url"])
+                v.pop("lecture_ratee", None)
             except Exception as e:
+                v["lecture_ratee"] = v.get("lecture_ratee", 0) + 1
                 log(f"lecture de la miniature {iid} impossible : {e}")
         texte = " ".join(x for x in (v.get("texte_lu"), v.get("caption")) if x)
         publie = _quand(v)
-        candidats = []
+        candidats, delais = [], {}
         for f in res["fiches"].values():
             if prises.get(f["id"]) not in (None, iid):
                 continue
@@ -79,9 +109,9 @@ def relier(res, kie, hooks_projets):
                     livre = livre.replace(tzinfo=DUBAI)
                 if not (livre - dt.timedelta(hours=1) <= publie <= livre + dt.timedelta(days=21)):
                     continue
+                delais[f["id"]] = (publie - livre).total_seconds() / 86400
             sim = ressemblance(texte, f.get("texte"))
-            duree_ok = bool(f.get("duree") and v.get("video_duration")
-                            and abs(float(f["duree"]) - float(v["video_duration"])) <= 0.35)
+            duree_ok = duree_proche(f.get("duree"), v.get("video_duration"))
             candidats.append((sim + (0.2 if duree_ok else 0), sim, duree_ok, f["id"]))
         candidats.sort(reverse=True)
         bons = [c for c in candidats if c[1] >= 0.6]
@@ -90,6 +120,9 @@ def relier(res, kie, hooks_projets):
             choix, mode = bons[0][3], "auto_texte"
         elif not bons and sum(c[2] for c in candidats) == 1:
             choix, mode = next(c[3] for c in candidats if c[2]), "auto_duree"
+        elif not bons and proche_avant(candidats, delais):
+            # meme duree tous les jours : la fiche livree juste avant la publication (moins de 2 jours avant)
+            choix, mode = proche_avant(candidats, delais), "auto_duree"
         elif bons or sum(c[2] for c in candidats) > 1:
             mode = "doute"
         possibles = [c[3] for c in (bons or [c for c in candidats if c[2]])[:4]]
