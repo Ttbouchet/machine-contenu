@@ -469,7 +469,7 @@ function lignesResultats() {
              langue: f ? (f.langue === 'fr' ? 'Français' : 'Anglais') : null, ennemi: f?.ennemi ? (ENNEMIS[f.ennemi] || f.ennemi) : null,
              jour_semaine: d ? JOURS_LONGS[+new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Dubai' })).getDay()] : null,
              heure_pub: hDub == null ? null : `${String(Math.floor(hDub / 3) * 3).padStart(2, '0')} h – ${String(Math.floor(hDub / 3) * 3 + 3).padStart(2, '0')} h` },
-      vues: +v.video_views || 0, entier: v.full_video_watched_rate, moy: v.average_time_watched, us: partUS(v) };
+      vues: +v.video_views || 0, entier: v.full_video_watched_rate ?? f?.manuel?.entier, moy: v.average_time_watched, us: partUS(v) };
   }).sort((a, b) => (b.d || 0) - (a.d || 0));
 }
 
@@ -487,7 +487,10 @@ function vueResultats() {
   const lignes = lignesResultats();
   const demande = S.decisions.some((d) => d.type === 'releve_tiktok');
   let h = `<header class="entete"><div><h1>Résultats</h1><p class="petit" style="margin-top:6px">Chiffres TikTok de chaque vidéo, reliés à sa fiche (hook, réaction, décor, modèle…). Relevé chaque jour vers 9 h ; TikTok a 24 à 48 h de retard.</p></div>
-    ${T.connecte ? `<button type="button" class="bouton" data-action="releve-tiktok" ${demande ? 'disabled' : ''}>${demande ? 'Relevé demandé…' : 'Relever maintenant'}</button>` : ''}</header>`;
+    ${T.connecte || t.etat === 'apify' || t.source === 'apify' ? `<button type="button" class="bouton" data-action="releve-tiktok" ${demande ? 'disabled' : ''}>${demande ? 'Relevé demandé…' : 'Relever maintenant'}</button>` : ''}</header>`;
+  if (!T.connecte && (t.etat === 'apify' || t.source === 'apify')) {
+    h += `<div class="bandeau ${t.etat === 'erreur' ? 'ko' : 'info'}">${t.etat === 'erreur' ? `Dernier relevé Apify en échec : ${esc(t.message)}` : 'Chiffres publics relevés chaque jour via Apify (vues, likes, partages, enregistrements). Le « % regardé en entier » et les pays ne sont visibles qu\'avec l\'API TikTok : saisis le % dans Calendrier.'}</div>`;
+  }
   if (!T.connecte) {
     h += `<section class="carte"><h2>Connecter TikTok (lecture seule)</h2>`;
     h += T.url_autorisation
@@ -634,8 +637,12 @@ const projetCalendrier = () => S.brouillon.projets.find((p) => p.calendrier) || 
 // Chiffres d'une fiche : TikTok (API) si la vidéo est reliée, sinon la saisie manuelle (ou celle en attente).
 function chiffresFiche(f) {
   const v = Object.values(S.resultats?.videos || {}).find((x) => x.fiche === f.id);
-  if (v && v.video_views != null) return { vues: +v.video_views, entier: v.full_video_watched_rate ?? null, source: 'TikTok' };
   const d = [...S.decisions].reverse().find((x) => x.type === 'chiffres' && x.fiche === f.id);
+  if (v && v.video_views != null && v.source === 'apify') {  // vues publiques via Apify ; le % en entier reste saisi à la main
+    const m = d || f.manuel || {};
+    return { vues: +v.video_views, entier: m.entier ?? null, source: 'Apify' };
+  }
+  if (v && v.video_views != null) return { vues: +v.video_views, entier: v.full_video_watched_rate ?? null, source: 'TikTok' };
   const m = d ? { vues: d.vues, entier: d.entier } : f.manuel;
   if (m && (m.vues != null || m.entier != null)) return { vues: m.vues ?? null, entier: m.entier ?? null, source: d ? 'en attente' : 'saisi' };
   return null;
@@ -726,13 +733,16 @@ function vueCalendrier() {
   // Saisie des chiffres (en attendant l'API TikTok)
   const toutes = (cal.tests || []).flatMap((t, i) => fichesDuTest(cal, i).map((f) => ({ f, t })));
   if (toutes.length) {
-    h += `<section class="carte"><h2>Chiffres à 48 h</h2><p class="petit">${S.tiktok?.connecte ? 'TikTok est connecté : les chiffres arrivent seuls. Saisie possible pour les vidéos non reliées.' : 'En attendant l\'API TikTok : ouvre la vidéo dans TikTok → Statistiques, et recopie les vues et le « % regardé en entier », 48 h après la publication.'}</p>
+    h += `<section class="carte"><h2>Chiffres à 48 h</h2><p class="petit">${S.tiktok?.connecte ? 'TikTok est connecté : les chiffres arrivent seuls. Saisie possible pour les vidéos non reliées.' : S.resultats?.tiktok?.etat === 'apify' ? 'Les vues arrivent seules chaque jour (relevé Apify, marqué « auto »). Reste à recopier le « % regardé en entier » (TikTok → Statistiques), 48 h après la publication.' : 'En attendant l\'API TikTok : ouvre la vidéo dans TikTok → Statistiques, et recopie les vues et le « % regardé en entier », 48 h après la publication.'}</p>
       <div class="tableau"><table><thead><tr><th>Jour</th><th>Var.</th><th>Hook</th><th>Vues</th><th>% en entier</th><th></th></tr></thead><tbody>
       ${toutes.map(({ f, t }) => { const ch = chiffresFiche(f); const api = ch?.source === 'TikTok'; const vieux = ecartJours(f.jour, aujourd) >= 2;
         return `<tr><td>J${calPosition(cal, f.jour)?.j || '?'}<div class="petit">${esc(dateCourte(f.jour))}</div></td>
         <td>${f.variante ? `<span class="puce ${f.variante === 'A' ? 'info' : 'att'}">${f.variante}</span>` : '<span class="petit">réf.</span>'}</td>
         <td style="max-width:260px">${esc(f.texte)}<div class="petit">${esc(t.nom)}${f.heure_pub ? ' · publier ' + esc(fmtHeure(f.heure_pub)) : ''}${f.drive_url ? ` · <a href="${esc(f.drive_url)}" target="_blank" rel="noopener">vidéo</a>` : ''}</div></td>
         ${api ? `<td>${nombre(ch.vues)}</td><td>${pct(ch.entier, 1)}</td><td><span class="puce ok">TikTok</span></td>`
+          : ch?.source === 'Apify' ? `<td>${nombre(ch.vues)} <span class="puce ok">auto</span><input type="hidden" id="cv-${esc(f.id)}" value="${ch.vues}"></td>
+             <td><input class="saisie" style="width:80px" inputmode="decimal" id="ce-${esc(f.id)}" aria-label="% regardé en entier" value="${ch.entier != null ? String(+(ch.entier * 100).toFixed(1)).replace('.', ',') : ''}" placeholder="%"></td>
+             <td><button type="button" class="bouton ${ch.entier == null && vieux ? 'principal' : ''}" data-action="cal-chiffres" data-fiche="${esc(f.id)}">${ch.entier != null ? 'Modifier' : 'Enregistrer'}</button></td>`
           : `<td><input class="saisie" style="width:96px" inputmode="numeric" id="cv-${esc(f.id)}" aria-label="Vues" value="${ch?.vues ?? ''}" placeholder="vues"></td>
              <td><input class="saisie" style="width:80px" inputmode="decimal" id="ce-${esc(f.id)}" aria-label="% regardé en entier" value="${ch?.entier != null ? String(+(ch.entier * 100).toFixed(1)).replace('.', ',') : ''}" placeholder="%"></td>
              <td><button type="button" class="bouton ${!ch && vieux ? 'principal' : ''}" data-action="cal-chiffres" data-fiche="${esc(f.id)}">${ch ? (ch.source === 'en attente' ? 'Envoyé' : 'Modifier') : 'Enregistrer'}</button></td>`}</tr>`; }).join('')}

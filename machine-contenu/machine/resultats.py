@@ -107,11 +107,21 @@ def relier(res, kie, hooks_projets):
 
 def releve(res, kie, cfg):
     """Met a jour les chiffres TikTok puis les liaisons. Renvoie un court resume pour le journal."""
+    source = "tiktok"
     try:
         liste = tiktok.videos()
     except tiktok.PasConnecte as e:
-        res["tiktok"] = {"etat": "non_connecte", "message": str(e), "essai": horodatage()}
-        return "TikTok non connecté : rien à relever"
+        if not tiktok.apify_dispo():
+            res["tiktok"] = {"etat": "non_connecte", "message": str(e), "essai": horodatage()}
+            return "TikTok non connecté : rien à relever"
+        source = "apify"  # en attendant l'API officielle : chiffres publics (sans le % regarde en entier)
+        try:
+            compte = ((cfg.get("general") or {}).get("compte_tiktok") or tiktok.COMPTE)
+            liste = tiktok.videos_apify(compte)
+        except Exception as ex:
+            res["tiktok"] = {**res.get("tiktok", {}), "etat": "erreur", "source": "apify", "message": str(ex)[:300],
+                             "essai": horodatage()}
+            raise
     except Exception as e:
         res["tiktok"] = {**res.get("tiktok", {}), "etat": "erreur", "message": str(e)[:300], "essai": horodatage()}
         raise
@@ -120,14 +130,16 @@ def releve(res, kie, cfg):
         if not iid or (x.get("media_type") and x["media_type"] != "VIDEO"):
             continue
         v = res["videos"].setdefault(iid, {"item_id": iid})
-        v.update({k: x[k] for k in GARDER if k in x})
+        v.update({k: x[k] for k in GARDER if k in x and x[k] is not None})
         v["releve"] = horodatage()
+        v["source"] = source
     hooks = {p["id"]: [h for h in p.get("hooks", []) if h.get("texte")] for p in cfg.get("projets", [])}
     relier(res, kie, hooks)
     lies = sum(1 for v in res["videos"].values() if v.get("fiche"))
     doute = sum(1 for v in res["videos"].values() if v.get("liaison") == "doute")
-    res["tiktok"] = {"etat": "connecte", "releve": horodatage(), "nb": len(liste), "message": ""}
-    return f"TikTok : {len(liste)} vidéos relevées, {lies} reliées à leur fiche" + (f", {doute} à confirmer" if doute else "")
+    res["tiktok"] = {"etat": "connecte" if source == "tiktok" else "apify", "source": source,
+                     "releve": horodatage(), "nb": len(liste), "message": ""}
+    return f"TikTok ({'Apify' if source == 'apify' else 'API'}) : {len(liste)} vidéos relevées, {lies} reliées à leur fiche" + (f", {doute} à confirmer" if doute else "")
 
 
 def lire():

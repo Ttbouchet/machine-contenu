@@ -15,7 +15,7 @@ import json
 import os
 import time
 
-from . import calendrier, drive, resultats, scenarios, veille
+from . import calendrier, drive, resultats, scenarios, tiktok, veille
 from .base import (PUBLIC, RACINE, SIMULATION, TECH, dossier_travail, heure, horodatage, jour, lien_studio, log,
                    maintenant)
 from .controles import (Visage, controler_image, controler_video, description_casting, identite_depuis_photo,
@@ -727,7 +727,10 @@ class Machine:
         if self._res_ko:
             return
         t = self.res.get("tiktok") or {}
-        dernier = (t.get("releve") or t.get("essai") or "")[:10]
+        if t.get("etat") == "non_connecte" and tiktok.apify_dispo():  # Apify dispo : on releve sans attendre demain
+            dernier = (t.get("releve") or "")[:10]
+        else:  # un essai en erreur compte aussi : pas de nouvel essai payant avant demain
+            dernier = max(t.get("releve") or "", t.get("essai") or "")[:10]
         if not (getattr(self, "_releve_demande", False) or os.environ.get("RELEVE_TIKTOK") == "1"
                 or (heure() >= 9 and dernier != jour())):
             return
