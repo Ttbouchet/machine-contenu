@@ -18,7 +18,10 @@ TECH = {
     "seuil_visage": 0.38,
     "essais_auto_image": 2,
     "refus_max_par_video": 3,
-    "essais_video": 2,
+    "essais_video_par_image": 2,    # puis nouvelle image (ou image de secours) : boucle jusqu'a la livraison
+    "credits_max_par_video": 500,   # plafond de la boucle de reprise pour UNE video (choix de Medhi, 24/11)
+    "heure_butoir_livraison": 12,   # heure de Dubai : apres, plus de nouvel essai, alerte si incomplet
+    "images_secours": 1,            # image de secours faite le matin par projet
     "jours_sans_repetition": 14,
     "minutes_max_par_passage": 14,
     "derniere_heure_de_validation": 11,

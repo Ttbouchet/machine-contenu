@@ -23,8 +23,8 @@ from .controles import (Visage, controler_image, controler_video, description_ca
 from .kie import Kie, telecharger
 from .montage import duree, monter
 
-FINIS = ("livre", "abandonne")
-ACTIFS = ("image_en_cours", "valide", "video_en_cours", "attente_motif")
+FINIS = ("livre", "abandonne", "secours_utilise", "secours_inutile")
+ACTIFS = ("image_en_cours", "valide", "video_en_cours", "attente_motif", "image_a_recontroler", "video_a_recontroler")
 CASTING_ACTIFS = ("candidats_en_cours", "refs_en_cours")
 NB_CANDIDATS, NB_REFS = 6, 4
 
@@ -178,7 +178,8 @@ class Machine:
 
     def titre(self, s):
         p, pe = self.projet(s["projet"]) or {}, self.perso(s["personnage"]) or {}
-        return f"{p.get('nom', s['projet'])} · {pe.get('nom', s['personnage'])} · vidéo {s['num']}/{s['sur']}"
+        quoi = "image de secours" if s.get("secours") else f"vidéo {s['num']}/{s['sur']}"
+        return f"{p.get('nom', s['projet'])} · {pe.get('nom', s['personnage'])} · {quoi}"
 
     # ------------------------------------------------------------------ matin
     def matin(self):
@@ -234,6 +235,16 @@ class Machine:
                                         "essais_video": 0, "erreurs": 0, "essais": []})
                 self.etat["historique"].append({"jour": jour(), **{k: c[k] for k in
                                                 ("projet", "personnage", "hook", "decor", "tenue", "reaction")}})
+            if TECH["images_secours"] and self.general.get("image_secours", True):
+                try:  # image de secours : faite et controlee le matin, sert si une video tombe (jamais publiee seule)
+                    sec = scenarios.choisir(projet, [self.perso(qui[0])], self.etat["historique"],
+                                            consignes=[plan[0]] if plan else None)[0]
+                    sec.pop("consigne_respectee", None)
+                    self.j["slots"].append({"id": f"{projet['id']}-secours", "num": len(combos) + 1, "sur": len(combos),
+                                            **sec, "secours": True, "statut": "nouveau", "essai": 0, "essais_auto": 0,
+                                            "refus": 0, "essais_video": 0, "erreurs": 0, "essais": []})
+                except Exception as e:
+                    log(f"image de secours impossible : {e}")
             resume.append(f"{projet['nom']} : {len(combos)}")
         if not self.j["slots"]:
             self.noter("matin : aucun projet à produire aujourd'hui")
@@ -289,6 +300,11 @@ class Machine:
 
     def etape(self, s):
         st = s["statut"]
+        if s.get("secours") and st in ("a_valider", "valide"):
+            # l'image de secours attend qu'une video tombe ; inutile apres l'heure butoir ou quand tout est livre
+            if heure() >= self.butoir() or all(x["statut"] in FINIS for x in self.normaux(s["projet"])):
+                s["statut"] = "secours_inutile"
+            return
         if st == "nouveau":
             self.lancer_image(s)
         elif st == "image_en_cours":
@@ -304,13 +320,23 @@ class Machine:
                 self.noter(f"{s['id']} : la génération d'image échoue ({urls})")
                 return self.alerte(f"⚠️ {self.titre(s)} : la génération d'image échoue ({urls}).")
             self.image_prete(s, urls[0])
+        elif st in ("image_a_recontroler", "video_a_recontroler"):  # relecture IA en panne au 1er controle
+            if heure() >= self.butoir():
+                return self.abandonner(s, "relecture IA de KIE indisponible jusqu'à l'heure butoir")
+            if st == "image_a_recontroler":
+                return self.image_prete(s, s["image_url"])
+            return self.video_prete(s, s["video_url"])
         elif st == "a_valider":
-            if heure() >= self.limite() and s.get("controle_ok"):
+            if not (s.get("reprise") or heure() >= self.limite()):
+                return  # on attend la validation dans Studio
+            if s.get("controle_ok"):
                 s.update(statut="valide", valide_par="auto")
-                self.noter(f"{s['id']} : partie automatiquement à {fmt_h(self.limite())} (tous les contrôles OK)")
-            elif heure() >= self.derniere():
-                s["statut"] = "abandonne"
-                self.noter(f"{s['id']} : non validée, abandonnée pour aujourd'hui")
+                self.noter(f"{s['id']} : partie automatiquement " + ("(nouvelle image, tous les contrôles OK)"
+                           if s.get("reprise") else f"à {fmt_h(self.limite())} (tous les contrôles OK)"))
+            elif self.peut_reessayer(s):
+                self.reprendre(s, (s.get("controle") or {}).get("probleme", ""))
+            else:
+                self.abandonner(s, "aucune image n'a passé les contrôles")
         elif st == "attente_motif":
             attente = (maintenant() - dt.datetime.fromisoformat(s["refuse_a"])).total_seconds()
             if attente > 600 or heure() >= self.limite():
@@ -320,6 +346,7 @@ class Machine:
                 return
             perso, projet, _ = self.contexte(s)
             s["essais_video"] += 1
+            s["essais_video_image"] = s.get("essais_video_image", 0) + 1
             s["tache_video"] = self.kie.lancer_video(projet.get("modele_video", "kling"),
                                                      scenarios.prompt_video(s, perso), s["image_url"])
             s["statut"] = "video_en_cours"
@@ -350,6 +377,9 @@ class Machine:
         chemin = os.path.join(dossier_travail(jour()), f"{s['id']}_e{s['essai']}.png")
         telecharger(url, chemin)
         ok, rapport = controler_image(self.kie, self.visage(s["personnage"]), TECH, chemin, url, self.etat["regles_apprises"])
+        if ok is None:
+            s.update(statut="image_a_recontroler", image_url=url)
+            return log(f"{s['id']} : relecture IA indisponible, image recontrôlée au prochain tour")
         s["essais"].append({"essai": s["essai"], "url": url, "ok_auto": ok, "probleme": rapport.get("probleme", "")})
         s.update(image_url=url, controle=rapport, controle_ok=ok)
         if not ok and s["essais_auto"] < TECH["essais_auto_image"]:
@@ -367,22 +397,71 @@ class Machine:
             return
         if any(x["statut"] in ("nouveau", "image_en_cours") for x in j["slots"]):
             return
-        n = sum(x["statut"] == "a_valider" for x in j["slots"])
+        n = sum(x["statut"] == "a_valider" and not x.get("secours") for x in j["slots"])
         if not n:
             return
+        sec = any(x["statut"] == "a_valider" and x.get("secours") for x in j["slots"])
         j["mail_images"] = horodatage()
-        self.alerte(f"{n} image(s) prête(s) à valider dans Studio. À {fmt_h(self.limite())}, celles qui ont passé "
-                    "tous les contrôles partiront en vidéo automatiquement.", f"Studio : {n} image(s) à valider")
+        self.alerte(f"{n} image(s) prête(s) à valider dans Studio" + (" (+ 1 image de secours)" if sec else "") +
+                    f". À {fmt_h(self.limite())}, celles qui ont passé tous les contrôles partiront en vidéo "
+                    "automatiquement.", f"Studio : {n} image(s) à valider")
 
     # ------------------------------------------------------------------ videos
+    # ------------------------------------------------------------------ reprise : 3 videos garanties
+    def butoir(self):
+        return float(self.general.get("heure_butoir_livraison", TECH["heure_butoir_livraison"]))
+
+    def normaux(self, pid):
+        return [x for x in (self.j or {}).get("slots", []) if x["projet"] == pid and not x.get("secours")]
+
+    def peut_reessayer(self, s):
+        plafond = float(self.general.get("credits_max_par_video", TECH["credits_max_par_video"]))
+        return s.get("credits", 0) + 80 <= plafond and heure() < self.butoir()  # 80 ≈ prix d'un nouvel essai video
+
+    def abandonner(self, s, raison):
+        s["statut"] = "abandonne"
+        self.noter(f"{s['id']} abandonnée : {raison}")
+        self.alerte(f"⚠️ {self.titre(s)} abandonnée : {raison}. Il manquera une vidéo aujourd'hui.")
+
+    def secours_dispo(self, s):
+        return next((x for x in (self.j or {}).get("slots", []) if x.get("secours") and x["projet"] == s["projet"]
+                     and x["personnage"] == s["personnage"]
+                     and (x["statut"] == "valide" or (x["statut"] == "a_valider" and x.get("controle_ok")))), None)
+
+    def reprendre(self, s, probleme):
+        """La video (ou l'image) ne passe pas : on prend l'image de secours, sinon on refait une image differente
+        (autre cadrage, autre reaction). Elle part en video des qu'elle passe tous les controles."""
+        s.setdefault("rates", []).append({"cadrage": s["cadrage"], "reaction": s["reaction"], "probleme": probleme[:200]})
+        s["reprises"] = s.get("reprises", 0) + 1
+        s.update(essais_video_image=0, essais_auto=0)
+        s.pop("correction_video", None)
+        sec = self.secours_dispo(s)
+        if sec:
+            for k in ("decor", "tenue", "coiffure", "cadrage", "reaction", "image_url", "controle", "controle_ok",
+                      "prompt_image"):
+                if k in sec:
+                    s[k] = sec[k]
+            s["essais"].append({**(sec["essais"][-1] if sec["essais"] else {}), "secours": True})
+            s.update(statut="valide", valide_par="secours", reprise=True)
+            s["credits"] = s.get("credits", 0) + sec.get("credits", 0)
+            sec.update(statut="secours_utilise", pour=s["id"], credits=0)
+            return self.noter(f"{s['id']} : reprise avec l'image de secours ({probleme[:120]})")
+        perso, _, _ = self.contexte(s)
+        scenarios.autre_image(s, perso, s["rates"])
+        s["reprise"] = True
+        self.noter(f"{s['id']} : nouvelle image ({s['cadrage']}, {s['reaction']}) après : {probleme[:120]}")
+        self.lancer_image(s, "Make a clearly different variation. " + (f"Avoid this problem seen before: {probleme}"
+                                                                       if probleme else ""))
+
     def video_ratee(self, s, raison):
-        if s["essais_video"] < TECH["essais_video"]:
-            log(f"{s['id']} : vidéo ratée ({raison}), nouvel essai")
+        if not self.peut_reessayer(s):
+            return self.abandonner(s, f"vidéo ratée {s['essais_video']} fois, plafond ou heure butoir atteint ({raison})")
+        if s.get("essais_video_image", 0) < TECH["essais_video_par_image"]:
+            log(f"{s['id']} : vidéo ratée ({raison}), nouvel essai corrigé")
+            s["correction_video"] = raison
             s["statut"] = "valide"
         else:
-            s["statut"] = "abandonne"
-            self.noter(f"{s['id']} abandonnée : vidéo ratée {s['essais_video']} fois ({raison})")
-            self.alerte(f"⚠️ {self.titre(s)} abandonnée : la vidéo a échoué {s['essais_video']} fois ({raison}).")
+            self.reprendre(s, raison)
 
     def demos_dispo(self):
         """Corps de démo déposés dans le Drive (MACHINE CONTENU/demos), lus une fois par passage."""
@@ -435,6 +514,9 @@ class Machine:
         hook = telecharger(url, os.path.join(d, "hook.mp4"))
         ok, rapport = controler_video(self.kie, self.visage(s["personnage"]), TECH, hook, d, self.etat["regles_apprises"])
         s["controle_video"] = rapport
+        if ok is None:
+            s.update(statut="video_a_recontroler", video_url=url)
+            return log(f"{s['id']} : relecture IA indisponible, vidéo recontrôlée au prochain tour (pas livrée)")
         if not ok:
             return self.video_ratee(s, rapport.get("probleme", ""))
         perso, projet, _ = self.contexte(s)
@@ -608,6 +690,8 @@ class Machine:
             correction = regle.get("consigne_prompt") or correction
             self.noter(f"règle apprise ({qui}) : {motif}", "règle apprise")
         if s["refus"] >= TECH["refus_max_par_video"]:
+            if not s.get("secours") and self.secours_dispo(s):
+                return self.reprendre(s, f"refusée {s['refus']} fois dans Studio")
             s["statut"] = "abandonne"
             return self.noter(f"{s['id']} abandonnée pour aujourd'hui ({s['refus']} refus)")
         s["essais_auto"] = 0
@@ -619,7 +703,9 @@ class Machine:
             return "Pas de production lancée aujourd'hui." + (" (machine en pause)" if self.pause else "")
         noms = {"nouveau": "en attente", "image_en_cours": "image en cours", "a_valider": "à valider",
                 "attente_motif": "attend votre motif", "valide": "validée", "video_en_cours": "vidéo en cours",
-                "livre": "✅ livrée", "abandonne": "⏹ abandonnée"}
+                "livre": "✅ livrée", "abandonne": "⏹ abandonnée", "image_a_recontroler": "relecture IA en attente",
+                "video_a_recontroler": "relecture IA en attente", "secours_utilise": "secours utilisé",
+                "secours_inutile": "secours non utilisé"}
         lignes = [f"{self.titre(s)} : {noms.get(s['statut'], s['statut'])}" for s in self.j["slots"]]
         utilises, actuel = self.credits_du_jour()
         return (f"Journée du {jour()}" + (" (PAUSE)" if self.pause else "") + "\n" + "\n".join(lignes) +
@@ -656,16 +742,20 @@ class Machine:
         j = self.j
         if not j or j.get("bilan_envoye"):
             return
-        if not (all(s["statut"] in FINIS for s in j["slots"]) or heure() >= self.derniere() + 0.75):
+        normaux = [s for s in j["slots"] if not s.get("secours")]
+        if not (all(s["statut"] in FINIS for s in normaux) or heure() >= max(self.derniere(), self.butoir()) + 0.5):
             return
+        for s in j["slots"]:
+            if s.get("secours") and s["statut"] not in FINIS and s["statut"] not in ("image_en_cours", "video_en_cours"):
+                s["statut"] = "secours_inutile"
         utilises, actuel = self.credits_du_jour()
         j["credits_utilises"] = round(utilises)
         self.etat["depenses"][jour()] = round(utilises)
         lignes = []
-        for pid in dict.fromkeys(s["projet"] for s in j["slots"]):
-            ss = [s for s in j["slots"] if s["projet"] == pid]
+        for pid in dict.fromkeys(s["projet"] for s in normaux):
+            ss = [s for s in normaux if s["projet"] == pid]
             lignes.append(f"{(self.projet(pid) or {}).get('nom', pid)} : {sum(s['statut'] == 'livre' for s in ss)}/{len(ss)}")
-        complet = all(s["statut"] == "livre" for s in j["slots"])
+        complet = all(s["statut"] == "livre" for s in normaux)
         msg = (("" if complet else "⚠️ ") + f"📊 Bilan du {jour()} — " + " · ".join(lignes) +
                f"\nCrédits : {utilises:.0f} (≈ {utilises * TECH['prix_credit_usd']:.2f} $)" +
                (f" · solde {actuel:.0f}" if actuel is not None else "") + "\nDétail dans Studio.")

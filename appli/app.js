@@ -23,7 +23,11 @@ const FORMATS = { resultat_dabord: ["Résultat d'abord", '82 % → score bas en 
                   score_descend: ['Score qui descend', 'Compteur animé + question finale'] };
 const STATUTS = { nouveau: ['En attente', ''], image_en_cours: ['Image en cours', 'info'], a_valider: ['À valider', 'att'],
                   attente_motif: ['Refusée : nouvelle image bientôt', 'info'], valide: ['Validée : vidéo bientôt', 'info'],
-                  video_en_cours: ['Vidéo en cours', 'info'], livre: ['Livrée dans le Drive', 'ok'], abandonne: ['Abandonnée', 'ko'] };
+                  video_en_cours: ['Vidéo en cours', 'info'], livre: ['Livrée dans le Drive', 'ok'], abandonne: ['Abandonnée', 'ko'],
+                  secours_utilise: ['Secours utilisé pour une vidéo ratée', 'ok'],
+                  image_a_recontroler: ['Relecture IA en panne : nouveau contrôle bientôt', 'info'],
+                  video_a_recontroler: ['Relecture IA en panne : nouveau contrôle bientôt', 'info'], secours_inutile: ['Secours pas utilisé', ''] };
+const numSlot = (s) => (s.secours ? 'image de secours' : `vidéo ${s.num}/${s.sur}`);
 const MOTIFS_RAPIDES = ['Ne lui ressemble pas', 'Deux mains / bras bizarre', 'Fait trop IA', 'Objet en trop à l\'image'];
 
 const icone = {
@@ -166,11 +170,12 @@ function vueAujourdhui() {
   h += `</header>`;
   if (pause) h += `<div class="bandeau ko">Machine en pause : rien n'est généré ni dépensé. <a href="#/reglages">Réglages</a></div>`;
   const livres = slots.filter((s) => s.statut === 'livre').length;
+  const normaux = slots.filter((s) => !s.secours).length;
   const enVideo = slots.filter((s) => ['valide', 'video_en_cours'].includes(s.statut)).length;
   h += `<section class="grille g4" aria-label="Résumé">
     <div class="carte serree chiffre">À valider<b>${aValider().length}</b></div>
     <div class="carte serree chiffre">Vidéos en préparation<b>${enVideo}</b></div>
-    <div class="carte serree chiffre">Livrées dans le Drive<b>${livres} <small>/ ${slots.length}</small></b></div>
+    <div class="carte serree chiffre">Livrées dans le Drive<b>${livres} <small>/ ${normaux}</small></b></div>
     <div class="carte serree chiffre">Dépensé aujourd'hui<b>${nombre(credits)} <small>/ ${nombre(budget)} crédits</small></b><div class="jauge"><i style="width:${Math.min(100, credits / budget * 100)}%"></i></div></div>
   </section>`;
   if (!j) {
@@ -190,7 +195,7 @@ function vueAujourdhui() {
   h += `<section class="carte" aria-label="Suivi"><h2>Où en sont les vidéos du jour</h2><div class="tableau"><table>
     <thead><tr><th>Vidéo</th><th>Personnage</th><th>Texte</th><th>État</th><th>Crédits</th></tr></thead><tbody>
     ${visibles.map((s) => { const [lib, cl] = STATUTS[s.statut] || [s.statut, '']; const d = decisionPour(s);
-      return `<tr><td>${esc(nomProjet(s.projet))} · ${s.num}/${s.sur}</td><td>${esc(nomPerso(s.personnage))}</td><td>${esc(s.texte)}</td>
+      return `<tr><td>${esc(nomProjet(s.projet))} · ${esc(numSlot(s))}${s.reprises ? ` <small>(${s.reprises} reprise${s.reprises > 1 ? 's' : ''})</small>` : ''}</td><td>${esc(nomPerso(s.personnage))}</td><td>${esc(s.texte)}</td>
       <td><span class="puce ${cl}">${d ? (d.choix === 'valide' ? 'Validée : prise en compte au prochain passage' : 'Refusée : prise en compte au prochain passage') : lib}</span>
       ${s.drive_url && !s.drive_url.startsWith('simu') ? ` <a href="${esc(s.drive_url)}" target="_blank" rel="noopener">voir</a>` : ''}</td>
       <td>${nombre(s.credits)}</td></tr>`; }).join('')}
@@ -223,7 +228,7 @@ function carteImage(s) {
     : `<span class="puce att">${esc(c.probleme_fr || c.probleme || 'Contrôle auto : à vérifier')}</span>`;
   return `<article class="vignette">
     <div class="photo"><img src="${esc(urlImage(s.image_url))}" alt="Image proposée : ${esc(nomPerso(s.personnage))}" loading="lazy">
-      <span class="etiquette">${esc(nomProjet(s.projet))} · vidéo ${s.num}/${s.sur} · essai ${s.essai}</span></div>
+      <span class="etiquette">${esc(nomProjet(s.projet))} · ${esc(numSlot(s))} · essai ${s.essai}</span></div>
     <div class="corps"><div class="hook">« ${esc(s.texte)} »</div>
       <div class="petit">${esc([s.decor, s.tenue, s.cadrage, s.reaction && 'réaction ' + s.reaction].filter(Boolean).join(' · '))}</div>
       <div class="ligne">${visage}${auto}</div>${bas}</div></article>`;
@@ -387,7 +392,7 @@ function vueHistorique() {
   let h = `<header class="entete"><h1>Historique</h1></header>
     <section class="carte"><h2>14 derniers jours</h2>${jours.length ? `<div class="tableau"><table><thead><tr><th>Jour</th><th>Vidéos livrées</th><th>Crédits</th><th>≈ $</th></tr></thead><tbody>
     ${jours.map((d) => { const ss = S.etat.jours[d].slots || []; const c = S.etat.jours[d].credits_utilises ?? ss.reduce((a, s) => a + (s.credits || 0), 0);
-      return `<tr><td>${esc(d)}</td><td>${ss.filter((s) => s.statut === 'livre').length} / ${ss.length}</td><td>${nombre(c)}</td><td>${(c * REGLAGES.prixCreditUsd).toFixed(2)}</td></tr>`; }).join('')}
+      return `<tr><td>${esc(d)}</td><td>${ss.filter((s) => s.statut === 'livre').length} / ${ss.filter((s) => !s.secours).length}</td><td>${nombre(c)}</td><td>${(c * REGLAGES.prixCreditUsd).toFixed(2)}</td></tr>`; }).join('')}
     </tbody></table></div>` : '<p class="petit">Rien encore.</p>'}</section>
     <section class="carte"><h2>Règles apprises de vos refus (${regles.length})</h2>${regles.length ? regles.map((r) => `<div class="ligne entre" style="border-top:1px solid var(--doux);padding-top:10px">
       <span>« ${esc(r.fr)} » <span class="petit">· ${esc(r.jour || '')}</span></span>

@@ -3,7 +3,9 @@ import re
 import os
 import subprocess
 
-from .base import RACINE, log
+import time
+
+from .base import RACINE, SIMULATION, log
 
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 MODELES = {"face_detection_yunet_2023mar.onnx": "face_detection_yunet/",
@@ -117,6 +119,18 @@ def questions_apprises(regles):
     return [r["question_controle"] for r in regles if r.get("question_controle")]
 
 
+def _vision_avec_reessais(kie, consigne, urls, essais=3):
+    """Relecture IA avec 3 essais espaces ; None si elle reste indisponible (panne KIE)."""
+    for n in range(essais):
+        try:
+            return kie.vision(consigne, urls())
+        except Exception as e:
+            log(f"vision indisponible (essai {n + 1}/{essais}) : {e}")
+            if not SIMULATION and n < essais - 1:
+                time.sleep(15 * (n + 1))
+    return None
+
+
 def controler_image(kie, visage, R, chemin, url, regles):
     """Renvoie (ok, rapport). rapport = {visage, vision, probleme}."""
     s = round(visage.score(chemin), 3)
@@ -125,13 +139,11 @@ def controler_image(kie, visage, R, chemin, url, regles):
         rapport["probleme"] = f"face does not match the reference person (score {s})"
         rapport["probleme_fr"] = f"visage différent du personnage (score {s})"
         return False, rapport
-    try:
-        v = kie.vision(_consigne(REGLES_IMAGE + questions_apprises(regles)), [url])
-    except Exception as e:  # la vision est un plus : si elle tombe en panne, la validation humaine reste
-        log(f"vision indisponible : {e}")
+    v = _vision_avec_reessais(kie, _consigne(REGLES_IMAGE + questions_apprises(regles)), lambda: [url])
+    if v is None:  # jamais de feu vert sans relecture : on recontrolera plus tard (24/11 : 2e telephone passe)
         rapport["vision"] = "indisponible"
-        rapport["probleme_fr"] = "relecture IA indisponible : vérifiez bien les mains"
-        return True, rapport
+        rapport["probleme_fr"] = "relecture IA indisponible : nouveau contrôle au prochain tour"
+        return None, rapport
     rapport["vision"] = v
     if not v.get("ok"):
         rapport["probleme"] = v.get("probleme") or "vision check failed"
@@ -150,13 +162,11 @@ def controler_video(kie, visage, R, chemin, dossier, regles):
     if sum(1 for s in scores if s >= R["seuil_visage"] - 0.05) < 2:
         rapport["probleme"] = f"visage qui change pendant la vidéo (scores {scores})"
         return False, rapport
-    try:
-        urls = [kie.envoyer(i) for i in images]
-        v = kie.vision(_consigne(REGLES_VIDEO + questions_apprises(regles), plusieurs=True), urls)
-    except Exception as e:
-        log(f"vision video indisponible : {e}")
+    v = _vision_avec_reessais(kie, _consigne(REGLES_VIDEO + questions_apprises(regles), plusieurs=True),
+                              lambda: [kie.envoyer(i) for i in images])
+    if v is None:  # jamais de livraison sans relecture : on recontrolera plus tard
         rapport["vision"] = "indisponible"
-        return True, rapport
+        return None, rapport
     rapport["vision"] = v
     if not v.get("ok"):
         rapport["probleme"] = v.get("probleme") or "vision check failed"

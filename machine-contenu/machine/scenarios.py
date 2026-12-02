@@ -20,7 +20,9 @@ MAIN_IMAGE = ("The photo is taken with the front camera of her own phone, which 
               "Never a straight-on tripod-like framing with both arms visible, never looking like someone else is filming her.")
 
 MAIN_VIDEO = ("She films herself with the phone held in ONE hand only for the whole video; her other hand stays free "
-              "and is the only hand that moves for the gesture. She never holds the phone with both hands. ")
+              "and is the only hand that moves for the gesture. She never holds the phone with both hands. "
+              "Her free hand stays empty the whole time: it never holds, picks up or shows a phone, a second phone "
+              "or any other object. There is exactly one phone in the scene, the one filming, and it stays out of frame. ")
 
 
 def pronoms(texte, genre):
@@ -167,7 +169,30 @@ def prompt_video(c, perso):
          "Real, human, spontaneous micro-expressions, not exaggerated, not theatrical, natural blinking. "
          "Handheld phone footage with slight natural shake, realistic skin and hair movement. "
          "No music, no subtitles, no text on screen, no camera cuts.")
+    if c.get("correction_video"):
+        p += (" Important: the previous attempt was rejected for this reason, make sure it does not happen at all: "
+              + c["correction_video"])
     return pronoms(p, perso.get("genre"))
+
+
+def autre_image(c, perso, rates, graine=None):
+    """Reprise apres un echec : meme texte, meme lieu, tenue et coiffure, mais un autre cadrage et une autre
+    reaction (du meme ton si possible) que ceux qui ont rate."""
+    cat = donnee("catalogue.json")
+    rnd = random.Random(graine)
+    deja_c = {r.get("cadrage") for r in rates}
+    deja_r = {r.get("reaction") for r in rates}
+    cadrages = [x for x in cat["cadrages"]
+                if x["id"] not in cat["regles_cadrage"] or c["decor"] in cat["regles_cadrage"][x["id"]]]
+    if c["decor"] in cat["regles_cadrage"].get("marche_face", []):
+        cadrages = [x for x in cadrages if x["id"] in ("marche_face", "face", "decentre")]
+    cadrages = [x for x in cadrages if x["id"] not in deja_c] or cadrages
+    ton = _par_id(cat["reactions"]).get(c.get("reaction"), {}).get("ton")
+    reactions = ([r for r in cat["reactions"] if r["ton"] == ton and r["id"] not in deja_r] or
+                 [r for r in cat["reactions"] if r["id"] not in deja_r] or cat["reactions"])
+    c["cadrage"] = rnd.choice(cadrages)["id"]
+    c["reaction"] = rnd.choice(reactions)["id"]
+    return c
 
 
 def resume_fr(c):

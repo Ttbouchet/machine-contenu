@@ -142,7 +142,8 @@ def telecharger(url, chemin):
 
 # ============================== SIMULATION ==============================
 # SIMU_MEDIAS : dossier avec des images (*.png/*.jpg) et des videos (*.mp4) qui jouent les resultats.
-# SIMU_SCENARIO : liste de mots separes par des virgules pour provoquer des echecs (ex. "vision_ko_1").
+# SIMU_SCENARIO : liste de mots separes par des virgules pour provoquer des echecs (ex. "vision_ko_1",
+# "video_ko_2" = le 2e controle de video echoue).
 
 _simu_compteur = {"img": 0, "vid": 0, "vision": 0}
 
@@ -169,5 +170,10 @@ def simu_vision(consigne):
     if "permanent physical identity" in consigne:
         return {"identite": "the exact same person as in the reference photos, instantly recognizable: simulated identity"}
     ko = f"vision_ko_{_simu_compteur['vision']}" in scen
+    if "frames taken from the same short video" in consigne:  # controle d'une video
+        _simu_compteur["video_vision"] = _simu_compteur.get("video_vision", 0) + 1
+        if "vision_panne_video" in scen:
+            raise RuntimeError("vision illisible (200) : panne simulee")
+        ko = ko or f"video_ko_{_simu_compteur['video_vision']}" in scen
     return {"ok": not ko, "controles": [{"id": 1, "ok": not ko, "note": "simulation"}],
             "probleme": "she holds the phone with both hands (simulated)" if ko else ""}
