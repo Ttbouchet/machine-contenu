@@ -65,7 +65,7 @@ def videos(max_pages=15):
 # ------------------------------------------------------------------ releve public via Apify (sans l'API officielle)
 COMPTE = "rewordyai"
 NB_APIFY = 12                 # 4 jours x 3 videos : couvre le jugement a 48 h
-PLAFOND_RELEVE_USD = 0.15     # un releve ne peut jamais couter plus (Apify coupe)
+PLAFOND_RELEVE_USD = 0.5      # plafond minimum impose par Apify ; cout reel ~0,05 $ (12 videos)
 
 
 def apify_dispo():
