@@ -15,6 +15,8 @@ import json
 import os
 import time
 
+import requests
+
 from . import calendrier, drive, resultats, scenarios, tiktok, veille
 from .base import (PUBLIC, RACINE, SIMULATION, TECH, dossier_travail, heure, horodatage, jour, lien_studio, log,
                    maintenant)
@@ -27,6 +29,12 @@ FINIS = ("livre", "abandonne", "secours_utilise", "secours_inutile")
 ACTIFS = ("image_en_cours", "valide", "video_en_cours", "attente_motif", "image_a_recontroler", "video_a_recontroler")
 CASTING_ACTIFS = ("candidats_en_cours", "refs_en_cours")
 NB_CANDIDATS, NB_REFS = 6, 4
+HEURES_RELANCE = 4  # bouton « Relancer les vidéos du jour » : la machine a 4 h pour livrer
+
+
+def panne_reseau(ex):
+    """KIE (ou le réseau) injoignable : ce n'est pas la faute de la vidéo, on réessaie au passage suivant."""
+    return isinstance(ex, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))
 
 
 DEMOS_ANCIENNES = {"ordi_a", "ordi_b", "main_tel", "ecran_tel", "rapide", "detecteur"}
@@ -148,7 +156,8 @@ class Machine:
         actuel = self.kie.credits()
         if actuel is not None:
             self.etat["solde_kie"] = actuel
-        somme = float(sum(s.get("credits", 0) for s in (self.j or {}).get("slots", [])))
+        somme = float(sum(s.get("credits", 0) + s.get("credits_avant_relance", 0)
+                          for s in (self.j or {}).get("slots", [])))
         somme += float(self.etat["depenses"].get(jour() + "_casting", 0))
         debut = (self.j or {}).get("credits_debut")
         if actuel is not None and debut is not None:
@@ -169,6 +178,8 @@ class Machine:
         return True
 
     def limite(self):
+        if (self.j or {}).get("relance"):  # relance depuis Studio : depart automatique des que les controles passent
+            return self.j["relance"]["limite"]
         c = dt.datetime.fromisoformat(self.j["cree"])
         return max(float(self.general.get("heure_limite_validation", 8)), c.hour + c.minute / 60 + 2)
 
@@ -189,6 +200,11 @@ class Machine:
         if self.pause:
             self.noter("matin : machine en pause, rien n'est lancé")
             return self.sauver(force=True)
+        if self.preparer_jour():
+            self.avancer()
+
+    def preparer_jour(self):
+        """Cree les cases du jour et lance les images. Renvoie False s'il n'y a rien a produire."""
         credits = self.kie.credits()
         seuil = float(self.general.get("alerte_si_credits_sous", 3000))
         if credits is not None and credits < seuil:
@@ -248,16 +264,35 @@ class Machine:
             resume.append(f"{projet['nom']} : {len(combos)}")
         if not self.j["slots"]:
             self.noter("matin : aucun projet à produire aujourd'hui")
-            return self.sauver(force=True)
+            self.sauver(force=True)
+            return False
+        self.lancer_images()
+        self.noter("matin : " + ", ".join(resume))
+        self.sauver()
+        return True
+
+    def lancer_images(self):
         for s in self.j["slots"]:
+            if s["statut"] != "nouveau":
+                continue
             try:
                 self.lancer_image(s)
             except Exception as e:
-                s["erreurs"] += 1
-                self.noter(f"{s['id']} : lancement impossible ({e})")
-        self.noter("matin : " + ", ".join(resume))
-        self.sauver()
-        self.avancer()
+                s["statut"] = "nouveau"
+                if panne_reseau(e):
+                    self.signaler_panne(e)
+                else:
+                    s["erreurs"] += 1
+                    self.noter(f"{s['id']} : lancement impossible ({e})")
+
+    def signaler_panne(self, ex):
+        """Une seule alerte par jour : KIE injoignable, la machine reessaie a chaque passage jusqu'a l'heure butoir."""
+        log(f"KIE injoignable : {str(ex)[:150]}")
+        j = self.j
+        if j is not None and not j.get("alerte_panne"):
+            j["alerte_panne"] = horodatage()
+            self.alerte(f"⚠️ KIE est injoignable ({str(ex)[:120]}). La machine réessaie à chaque passage "
+                        f"jusqu'à {fmt_h(self.butoir())}. Rien n'est perdu pour l'instant.", "Studio : KIE injoignable")
 
     # ------------------------------------------------------------------ boucle
     def avancer(self):
@@ -274,6 +309,13 @@ class Machine:
                         try:
                             self.etape(s)
                         except Exception as ex:
+                            if panne_reseau(ex):  # panne KIE : pas compte comme une erreur de la video
+                                if heure() < self.butoir():
+                                    self.signaler_panne(ex)
+                                else:
+                                    self.abandonner(s, f"KIE injoignable jusqu'à l'heure butoir ({str(ex)[:120]})")
+                                    self.sauver()
+                                continue
                             s["erreurs"] = s.get("erreurs", 0) + 1
                             log(f"{s['id']} : erreur {ex}")
                             if s["erreurs"] >= 3:
@@ -409,7 +451,9 @@ class Machine:
     # ------------------------------------------------------------------ videos
     # ------------------------------------------------------------------ reprise : 3 videos garanties
     def butoir(self):
-        return float(self.general.get("heure_butoir_livraison", TECH["heure_butoir_livraison"]))
+        b = float(self.general.get("heure_butoir_livraison", TECH["heure_butoir_livraison"]))
+        r = (self.j or {}).get("relance")
+        return max(b, r["butoir"]) if r else b
 
     def normaux(self, pid):
         return [x for x in (self.j or {}).get("slots", []) if x["projet"] == pid and not x.get("secours")]
@@ -661,6 +705,8 @@ class Machine:
                     self._releve_demande = True
                 elif d.get("type") == "veille_lancer":
                     self._veille_demandee = True
+                elif d.get("type") == "relancer_jour":
+                    self.relancer_jour(d)
             except Exception as ex:
                 log(f"décision ignorée ({ex}) : {d}")
             faites.append(d["id"])
@@ -670,6 +716,43 @@ class Machine:
                 drive.decisions_purger(faites)
             except Exception as ex:
                 log(f"purge des décisions impossible : {ex}")
+
+    def relancer_jour(self, d):
+        """Bouton « Relancer les vidéos du jour » (Studio) : refait seulement les vidéos non livrées, avec une
+        nouvelle heure butoir (maintenant + 4 h) et un départ automatique dès que l'image passe tous les contrôles.
+        Plafond par vidéo et budget du jour inchangés."""
+        qui = d.get("qui") or "?"
+        if d.get("jour") and d["jour"] != jour():
+            return log(f"relance d'un autre jour ignorée : {d}")
+        if self.pause:
+            return self.noter(f"relance demandée par {qui} ignorée : machine en pause")
+        if self.j and any(s["statut"] in ACTIFS + ("nouveau", "a_valider") for s in self.j["slots"] if not s.get("secours")):
+            return self.noter(f"relance demandée par {qui} : production déjà en cours, rien à relancer")
+        h = heure()
+        relance = {"quand": horodatage(), "par": qui, "limite": round(h, 3),
+                   "butoir": round(min(h + HEURES_RELANCE, 23.9), 3)}
+        if not self.j:
+            if not self.preparer_jour():
+                return
+            self.j["relance"] = relance
+            return self.noter(f"relance par {qui} : journée créée, livraison possible jusqu'à {fmt_h(relance['butoir'])}")
+        a_refaire = [s for s in self.j["slots"] if s["statut"] != "livre"
+                     and (not s.get("secours") or s["statut"] in ("abandonne", "secours_inutile", "secours_utilise"))]
+        if not [s for s in a_refaire if not s.get("secours")]:
+            return self.noter(f"relance demandée par {qui} : toutes les vidéos du jour sont déjà livrées")
+        for s in a_refaire:
+            s["credits_avant_relance"] = s.get("credits_avant_relance", 0) + s.get("credits", 0)
+            s.update(statut="nouveau", credits=0, erreurs=0, essais_auto=0, refus=0, essais_video=0,
+                     essais_video_image=0, reprise=False)
+            for k in ("tache_image", "tache_video", "controle_ok", "correction_video", "pour", "valide_par"):
+                s.pop(k, None)
+        self.j.update(relance=relance, relances=self.j.get("relances", 0) + 1)
+        for k in ("bilan_envoye", "mail_images", "alerte_panne"):
+            self.j.pop(k, None)
+        n = sum(not s.get("secours") for s in a_refaire)
+        self.noter(f"relance par {qui} : {n} vidéo(s) relancée(s), départ automatique dès que les contrôles passent, "
+                   f"livraison possible jusqu'à {fmt_h(relance['butoir'])}")
+        self.lancer_images()
 
     def decision_image(self, d):
         s = self.slot(d.get("jour"), d.get("slot"))

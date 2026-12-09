@@ -71,6 +71,7 @@ function limiteDuJour() {
   const j = aujourdhui();
   const base = +(S.cfg?.general?.heure_limite_validation ?? 8);
   if (!j?.cree) return base;
+  if (j.relance) return j.relance.limite;
   const c = new Date(j.cree); const h = c.getHours() + c.getMinutes() / 60;
   return Math.max(base, h + 2);
 }
@@ -178,6 +179,7 @@ function vueAujourdhui() {
     <div class="carte serree chiffre">Livrées dans le Drive<b>${livres} <small>/ ${normaux}</small></b></div>
     <div class="carte serree chiffre">Dépensé aujourd'hui<b>${nombre(credits)} <small>/ ${nombre(budget)} crédits</small></b><div class="jauge"><i style="width:${Math.min(100, credits / budget * 100)}%"></i></div></div>
   </section>`;
+  h += blocRelance(j, slots, pause);
   if (!j) {
     h += `<div class="vide">Pas encore de production aujourd'hui.<br>Les images arrivent vers 4 h (heure de Dubaï)${S.cfg.projets.some((p) => p.actif) ? '' : ' — aucun projet actif pour l\'instant'}.</div>`;
     return h;
@@ -201,6 +203,25 @@ function vueAujourdhui() {
       <td>${nombre(s.credits)}</td></tr>`; }).join('')}
     </tbody></table></div></section>`;
   return h;
+}
+
+// Bouton « Relancer les vidéos du jour » : après une panne (ex. KIE), refait seulement les vidéos non livrées.
+const EN_COURS = ['nouveau', 'image_en_cours', 'a_valider', 'valide', 'video_en_cours', 'attente_motif', 'image_a_recontroler', 'video_a_recontroler'];
+function blocRelance(j, slots, pause) {
+  if (pause) return '';
+  const demande = S.decisions.find((d) => d.type === 'relancer_jour' && d.jour === jourDubai());
+  if (demande) {
+    return `<div class="bandeau att">${icone.histo}<span>Relance demandée par ${esc(demande.qui || '?')} : elle démarre au prochain passage de la machine (≤ 1 h). Les images partent en vidéo dès qu'elles passent tous les contrôles.</span></div>`;
+  }
+  const normaux = slots.filter((s) => !s.secours);
+  const manquantes = normaux.filter((s) => s.statut !== 'livre').length;
+  const enCours = normaux.some((s) => EN_COURS.includes(s.statut));
+  const relancable = j ? (manquantes > 0 && !enCours) : (heureDubai() >= 4.5 && S.cfg.projets.some((p) => p.actif));
+  if (!relancable) return '';
+  const quoi = j ? `${manquantes} vidéo${manquantes > 1 ? 's' : ''} non livrée${manquantes > 1 ? 's' : ''} aujourd'hui` : 'La production du matin n\'a pas eu lieu';
+  return `<section class="carte" aria-label="Relancer"><h2>${esc(quoi)}</h2>
+    <p class="petit">Après une panne (par exemple KIE), relancez : seules les vidéos manquantes sont refaites. Départ automatique dès que l'image passe tous les contrôles, livraison dans le Drive possible pendant 4 h. Plafond par vidéo et budget du jour inchangés.</p>
+    <div class="actions"><button type="button" class="bouton principal" data-action="relancer-jour">Relancer les vidéos du jour</button></div></section>`;
 }
 
 function carteImage(s) {
@@ -860,6 +881,10 @@ const ACTIONS = {
   pause: () => { const g = S.brouillon.general; g.pause = !g.pause; enregistrer(); },
   'lancer-veille': () => decider({ type: 'veille_lancer' }, 'Veille demandée : récolte lancée au prochain passage (≤ 1 h), rapport environ 1 h après'),
   'semaine-veille': (el) => { S.semaineVeille = el.dataset.s; rendre(); },
+  'relancer-jour': () => {
+    if (!confirm('Relancer les vidéos non livrées d\'aujourd\'hui ? Elles partiront en vidéo dès que les contrôles automatiques passent.')) return;
+    decider({ type: 'relancer_jour', jour: jourDubai() }, 'Relance demandée : elle démarre au prochain passage (≤ 1 h)');
+  },
   'releve-tiktok': () => decider({ type: 'releve_tiktok' }, 'Relevé demandé : il sera fait au prochain passage (≤ 1 h)'),
   relier: (el) => decider({ type: 'liaison', video: el.dataset.video, fiche: el.dataset.fiche }, 'Enregistré'),
   noter: (el) => { S.decisions = S.decisions.filter((d) => !(d.type === 'note' && d.fiche === el.dataset.fiche));
